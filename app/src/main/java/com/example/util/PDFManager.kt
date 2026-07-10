@@ -581,6 +581,9 @@ object PDFManager {
         text: String,
         opacity: Float,
         rotationDegrees: Float,
+        xPercent: Float,
+        yPercent: Float,
+        scaleFactor: Float,
         outputFileName: String
     ): File {
         val pageCount = getPageCount(inputFile)
@@ -621,19 +624,22 @@ object PDFManager {
                     isAntiAlias = true
                     color = Color.RED
                     alpha = (opacity * 255).toInt().coerceIn(0, 255)
-                    textSize = (page.width / 10f).coerceIn(24f, 72f)
+                    textSize = ((page.width / 10f).coerceIn(24f, 72f) * scaleFactor)
                     isFakeBoldText = true
                     textAlign = Paint.Align.CENTER
                 }
 
                 canvas.save()
-                canvas.translate(page.width / 2f, page.height / 2f)
+                val centerX = page.width * xPercent
+                val centerY = page.height * yPercent
+                canvas.translate(centerX, centerY)
                 canvas.rotate(rotationDegrees)
                 canvas.drawText(text, 0f, 0f, paint)
                 canvas.restore()
 
                 document.finishPage(newPage)
                 page.close()
+                bitmap.recycle()
             }
 
             FileOutputStream(file).use { out ->
@@ -646,6 +652,181 @@ object PDFManager {
         }
 
         return file
+    }
+
+    /**
+     * Compress PDF: Renders pages and compresses them to JPEG format at a specified quality level.
+     */
+    fun compressPdf(
+        context: Context,
+        inputFile: File,
+        quality: Int,
+        outputFileName: String
+    ): File {
+        val pageCount = getPageCount(inputFile)
+        if (pageCount == 0) throw Exception("Empty or invalid PDF input file.")
+
+        val dir = getOmniPdfDirectory(context)
+        val file = File(dir, if (outputFileName.endsWith(".pdf")) outputFileName else "$outputFileName.pdf")
+        val document = PdfDocument()
+
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+
+        try {
+            pfd = ParcelFileDescriptor.open(inputFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+
+            for (pIdx in 0 until pageCount) {
+                val page = renderer.openPage(pIdx)
+
+                // Downscale resolution slightly based on quality level to optimize size
+                val densityScale = if (quality < 50) 0.8f else if (quality < 80) 1.2f else 1.6f
+                val width = (page.width * densityScale).toInt().coerceAtLeast(100)
+                val height = (page.height * densityScale).toInt().coerceAtLeast(100)
+
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                // Compress bitmap quality using JPEG
+                val tempOut = java.io.ByteArrayOutputStream()
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, tempOut)
+                val compressedBytes = tempOut.toByteArray()
+                val compressedBitmap = android.graphics.BitmapFactory.decodeByteArray(compressedBytes, 0, compressedBytes.size)
+
+                val pageInfo = PdfDocument.PageInfo.Builder(page.width, page.height, pIdx + 1).create()
+                val newPage = document.startPage(pageInfo)
+                val canvas = newPage.canvas
+
+                canvas.drawBitmap(
+                    compressedBitmap,
+                    Rect(0, 0, compressedBitmap.width, compressedBitmap.height),
+                    Rect(0, 0, page.width, page.height),
+                    Paint(Paint.FILTER_BITMAP_FLAG)
+                )
+
+                document.finishPage(newPage)
+                page.close()
+                compressedBitmap.recycle()
+                bitmap.recycle()
+            }
+
+            FileOutputStream(file).use { out ->
+                document.writeTo(out)
+            }
+        } finally {
+            try { renderer?.close() } catch (ignored: Exception) {}
+            try { pfd?.close() } catch (ignored: Exception) {}
+            document.close()
+        }
+
+        return file
+    }
+
+    /**
+     * Rotate PDF: Rotates every page of a PDF by 90, 180, or 270 degrees.
+     */
+    fun rotatePdf(
+        context: Context,
+        inputFile: File,
+        degrees: Float,
+        outputFileName: String
+    ): File {
+        val pageCount = getPageCount(inputFile)
+        if (pageCount == 0) throw Exception("Empty or invalid PDF input file.")
+
+        val dir = getOmniPdfDirectory(context)
+        val file = File(dir, if (outputFileName.endsWith(".pdf")) outputFileName else "$outputFileName.pdf")
+        val document = PdfDocument()
+
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+
+        try {
+            pfd = ParcelFileDescriptor.open(inputFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            renderer = PdfRenderer(pfd)
+
+            for (pIdx in 0 until pageCount) {
+                val page = renderer.openPage(pIdx)
+
+                val bitmap = Bitmap.createBitmap(page.width * 2, page.height * 2, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.WHITE)
+                page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+
+                // Adjust width/height if orientation rotates by 90/270 degrees
+                val isSwapped = (degrees.toInt() % 180 != 0)
+                val newWidth = if (isSwapped) page.height else page.width
+                val newHeight = if (isSwapped) page.width else page.height
+
+                val pageInfo = PdfDocument.PageInfo.Builder(newWidth, newHeight, pIdx + 1).create()
+                val newPage = document.startPage(pageInfo)
+                val canvas = newPage.canvas
+
+                canvas.save()
+                canvas.translate(newWidth / 2f, newHeight / 2f)
+                canvas.rotate(degrees)
+                canvas.drawBitmap(
+                    bitmap,
+                    Rect(0, 0, bitmap.width, bitmap.height),
+                    Rect(-page.width / 2, -page.height / 2, page.width / 2, page.height / 2),
+                    Paint(Paint.FILTER_BITMAP_FLAG)
+                )
+                canvas.restore()
+
+                document.finishPage(newPage)
+                page.close()
+                bitmap.recycle()
+            }
+
+            FileOutputStream(file).use { out ->
+                document.writeTo(out)
+            }
+        } finally {
+            try { renderer?.close() } catch (ignored: Exception) {}
+            try { pfd?.close() } catch (ignored: Exception) {}
+            document.close()
+        }
+
+        return file
+    }
+
+    /**
+     * Extract Text: Parses printable text segments natively from PDF stream objects.
+     */
+    fun extractTextFromPdf(context: Context, pdfFile: File): String {
+        if (!pdfFile.exists() || pdfFile.length() == 0L) return "Empty file."
+        try {
+            val textBuilder = StringBuilder()
+            val content = pdfFile.readText(Charsets.ISO_8859_1) // Avoid lossy decoding
+            
+            // In PDF syntax, text strings inside streams are represented in parentheses (string)
+            val regex = Regex("\\(([^)]+)\\)")
+            val matches = regex.findAll(content)
+            
+            for (match in matches) {
+                val rawText = match.groupValues[1]
+                // Filter out non-text commands (e.g., font tags or operators)
+                if (rawText.length > 1 && !rawText.startsWith("/") && rawText.any { it.isLetter() }) {
+                    val clean = rawText.replace("\\(", "(")
+                                       .replace("\\)", ")")
+                                       .replace("\\\\", "\\")
+                    textBuilder.append(clean).append(" ")
+                }
+            }
+            
+            val result = textBuilder.toString().trim()
+            if (result.isEmpty()) {
+                return "This PDF does not contain extractable text assets. It may be a scanned document or image-only file."
+            }
+            
+            return result.replace(". ", ".\n\n")
+                         .replace("; ", ";\n")
+                         .take(12000)
+        } catch (e: Exception) {
+            android.util.Log.e("PDFManager", "Error extracting text", e)
+            return "Failed to extract text: ${e.localizedMessage}"
+        }
     }
 
     /**

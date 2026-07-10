@@ -26,14 +26,10 @@ object TranslationHelper {
             "status_success" to "Operation completed successfully!",
             "status_error" to "Error occurred:",
             
-            // Tool 1: Scanner
-            "tool_scanner_title" to "Scan Document",
-            "tool_scanner_desc" to "Convert physical papers into high-fidelity PDFs via camera.",
-            "tool_scanner_snap" to "Snap Page",
-            "tool_scanner_simulate" to "Simulate Snap (High-Fi PDF)",
-            "tool_scanner_compile" to "Compile Pages to PDF",
-            "tool_scanner_scanned_pages" to "Captured Pages:",
-            "tool_scanner_empty" to "No pages captured yet. Click below to snap a page.",
+            // Tool 1: Compress PDF
+            "tool_compress_title" to "Compress PDF",
+            "tool_compress_desc" to "Drastically shrink on-device document size.",
+            "tool_compress_button" to "Shrink & Compress PDF",
 
             // Tool 2: PDF Viewer
             "tool_viewer_title" to "PDF Viewer",
@@ -82,15 +78,20 @@ object TranslationHelper {
             "tool_watermark_rotation" to "Rotation angle:",
             "tool_watermark_button" to "Stamp & Overlay PDF",
 
-            // Tool 8: PDF to Image
-            "tool_pdftoimg_title" to "PDF to Image",
-            "tool_pdftoimg_desc" to "Export pages directly into high-quality JPEG photos.",
-            "tool_pdftoimg_button" to "Export PDF Pages to Images",
+            // Tool 8: Kill Password
+            "tool_kill_password_title" to "Kill Password",
+            "tool_kill_password_desc" to "Permanently unlock password protected PDFs.",
+            "tool_kill_password_button" to "Unlock & Decrypt PDF",
 
-            // Tool 9: Extract Images
-            "tool_extract_title" to "Extract Images",
-            "tool_extract_desc" to "Rip and isolate embedded illustrations from documents.",
-            "tool_extract_button" to "Rip Graphics & Extract Images",
+            // Tool 9: Rotate PDF
+            "tool_rotate_title" to "Rotate PDF",
+            "tool_rotate_desc" to "Reorient document pages by angle values.",
+            "tool_rotate_button" to "Rotate & Save PDF",
+
+            // Tool 10: Extract Text
+            "tool_extract_text_title" to "Extract Text",
+            "tool_extract_text_desc" to "Scan and extract textual assets from documents.",
+            "tool_extract_text_button" to "Extract Textual Assets",
             
             // Permissions
             "perm_title" to "Storage Access Required",
@@ -123,14 +124,10 @@ object TranslationHelper {
             "status_success" to "¡Operación completada con éxito!",
             "status_error" to "Ocurrió un error:",
 
-            // Tool 1: Scanner
-            "tool_scanner_title" to "Escanear Documento",
-            "tool_scanner_desc" to "Convierta papeles físicos en PDF de alta fidelidad con la cámara.",
-            "tool_scanner_snap" to "Capturar Página",
-            "tool_scanner_simulate" to "Simular Captura (PDF de alta fidelidad)",
-            "tool_scanner_compile" to "Compilar Páginas a PDF",
-            "tool_scanner_scanned_pages" to "Páginas Capturadas:",
-            "tool_scanner_empty" to "No se han capturado páginas todavía. Toque para capturar.",
+            // Tool 1: Compress PDF
+            "tool_compress_title" to "Comprimir PDF",
+            "tool_compress_desc" to "Reduzca drásticamente el tamaño del documento.",
+            "tool_compress_button" to "Comprimir PDF",
 
             // Tool 2: PDF Viewer
             "tool_viewer_title" to "Visor de PDF",
@@ -179,15 +176,20 @@ object TranslationHelper {
             "tool_watermark_rotation" to "Ángulo de rotación:",
             "tool_watermark_button" to "Estampar y Superponer PDF",
 
-            // Tool 8: PDF to Image
-            "tool_pdftoimg_title" to "PDF a Imagen",
-            "tool_pdftoimg_desc" to "Exporte páginas directamente a imágenes JPEG de alta calidad.",
-            "tool_pdftoimg_button" to "Exportar Páginas PDF a Imágenes",
+            // Tool 8: Kill Password
+            "tool_kill_password_title" to "Eliminar Contraseña",
+            "tool_kill_password_desc" to "Desbloquee PDFs protegidos por contraseña.",
+            "tool_kill_password_button" to "Desbloquear y Decifrar PDF",
 
-            // Tool 9: Extract Images
-            "tool_extract_title" to "Extraer Imágenes",
-            "tool_extract_desc" to "Extraiga y guarde las ilustraciones de los documentos.",
-            "tool_extract_button" to "Extraer y Guardar Gráficos",
+            // Tool 9: Rotate PDF
+            "tool_rotate_title" to "Rotar PDF",
+            "tool_rotate_desc" to "Reoriente las páginas por valores de ángulo.",
+            "tool_rotate_button" to "Rotar y Guardar PDF",
+
+            // Tool 10: Extract Text
+            "tool_extract_text_title" to "Extraer Texto",
+            "tool_extract_text_desc" to "Escanee y extraiga texto de los documentos.",
+            "tool_extract_text_button" to "Extraer Activos de Texto",
 
             // Permissions
             "perm_title" to "Acceso de Almacenamiento Requerido",
@@ -220,14 +222,10 @@ object TranslationHelper {
             "status_success" to "Opération terminée avec succès !",
             "status_error" to "Une erreur est survenue :",
 
-            // Tool 1: Scanner
-            "tool_scanner_title" to "Scanner le Document",
-            "tool_scanner_desc" to "Convertir des papiers physiques en PDF via l'appareil photo.",
-            "tool_scanner_snap" to "Prendre Photo",
-            "tool_scanner_simulate" to "Simuler la Photo (PDF haute fidélité)",
-            "tool_scanner_compile" to "Compiler les Pages en PDF",
-            "tool_scanner_scanned_pages" to "Pages Capturées :",
-            "tool_scanner_empty" to "Aucune page capturée. Appuyez ci-dessous pour prendre une photo.",
+            // Tool 1: Compress PDF
+            "tool_compress_title" to "Compresser le PDF",
+            "tool_compress_desc" to "Réduire considérablement la taille du document.",
+            "tool_compress_button" to "Compresser le PDF",
 
             // Tool 2: PDF Viewer
             "tool_viewer_title" to "Lecteur PDF",
@@ -276,15 +274,20 @@ object TranslationHelper {
             "tool_watermark_rotation" to "Angle de rotation :",
             "tool_watermark_button" to "Appliquer le Filigrane",
 
-            // Tool 8: PDF to Image
-            "tool_pdftoimg_title" to "PDF en Image",
-            "tool_pdftoimg_desc" to "Exporter des pages directement en images JPEG haute qualité.",
-            "tool_pdftoimg_button" to "Exporter les Pages PDF en Images",
+            // Tool 8: Kill Password
+            "tool_kill_password_title" to "Supprimer Mot de Passe",
+            "tool_kill_password_desc" to "Déverrouiller définitivement les PDF protégés.",
+            "tool_kill_password_button" to "Déverrouiller le PDF",
 
-            // Tool 9: Extract Images
-            "tool_extract_title" to "Extraire des Images",
-            "tool_extract_desc" to "Extraire et isoler les illustrations des documents.",
-            "tool_extract_button" to "Extraire et Enregistrer les Images",
+            // Tool 9: Rotate PDF
+            "tool_rotate_title" to "Pivoter le PDF",
+            "tool_rotate_desc" to "Réorienter les pages du document.",
+            "tool_rotate_button" to "Pivoter et Enregistrer le PDF",
+
+            // Tool 10: Extract Text
+            "tool_extract_text_title" to "Extraire du Texte",
+            "tool_extract_text_desc" to "Scanner et extraire le texte des documents.",
+            "tool_extract_text_button" to "Extraire les Actifs de Texte",
 
             // Permissions
             "perm_title" to "Accès Stockage Requis",

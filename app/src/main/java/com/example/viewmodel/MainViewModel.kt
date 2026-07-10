@@ -127,7 +127,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _watermarkOutputName = MutableStateFlow("Watermarked_Doc")
     val watermarkOutputName: StateFlow<String> = _watermarkOutputName.asStateFlow()
 
-    // 8. PDF to Image / Asset Ripper exported lists
+    private val _watermarkXPercent = MutableStateFlow(0.5f)
+    val watermarkXPercent: StateFlow<Float> = _watermarkXPercent.asStateFlow()
+
+    private val _watermarkYPercent = MutableStateFlow(0.5f)
+    val watermarkYPercent: StateFlow<Float> = _watermarkYPercent.asStateFlow()
+
+    private val _watermarkScale = MutableStateFlow(1.0f)
+    val watermarkScale: StateFlow<Float> = _watermarkScale.asStateFlow()
+
+    // 8. Compress PDF State
+    private val _compressQuality = MutableStateFlow(50f)
+    val compressQuality: StateFlow<Float> = _compressQuality.asStateFlow()
+
+    private val _compressOutputName = MutableStateFlow("Compressed_Doc")
+    val compressOutputName: StateFlow<String> = _compressOutputName.asStateFlow()
+
+    // 9. Rotate PDF State
+    private val _rotateAngle = MutableStateFlow(90f)
+    val rotateAngle: StateFlow<Float> = _rotateAngle.asStateFlow()
+
+    private val _rotateOutputName = MutableStateFlow("Rotated_Doc")
+    val rotateOutputName: StateFlow<String> = _rotateOutputName.asStateFlow()
+
+    // 10. Extract Text State
+    private val _extractedText = MutableStateFlow("")
+    val extractedText: StateFlow<String> = _extractedText.asStateFlow()
+
+    // 11. Kill Password State
+    private val _killPasswordInput = MutableStateFlow("")
+    val killPasswordInput: StateFlow<String> = _killPasswordInput.asStateFlow()
+
+    private val _killPasswordOutputName = MutableStateFlow("Unlocked_Doc")
+    val killPasswordOutputName: StateFlow<String> = _killPasswordOutputName.asStateFlow()
+
+    // Recent files list
     private val _exportedImagePaths = MutableStateFlow<List<String>>(emptyList())
     val exportedImagePaths: StateFlow<List<String>> = _exportedImagePaths.asStateFlow()
 
@@ -136,16 +170,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         loadRecentFiles()
-        // Initialize with default template guide so user has instant document access
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val sampleFile = PDFManager.createSamplePdf(getApplication())
-                addToRecentFiles(sampleFile)
-                _selectedFile.value = sampleFile
-                refreshFileList()
-            } catch (e: Exception) {
-                Log.e("MainViewModel", "Failed to create sample PDF", e)
-            }
+        if (StorageManager.hasStoragePermissions(getApplication())) {
+            refreshFileList()
         }
     }
 
@@ -169,7 +195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.edit().putString("recentFiles", pathsString).apply()
     }
 
-    fun selectUri(context: Context, uri: Uri) {
+    fun selectUri(context: Context, uri: Uri, onSuccess: (File) -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
             _isProcessing.value = true
             _statusMessage.value = t("status_processing")
@@ -202,6 +228,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _selectedFile.value = destFile
                     loadSelectedFileRendererData()
                     refreshFileList()
+                    Handler(Looper.getMainLooper()).post {
+                        onSuccess(destFile)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("MainViewModel", "Error importing URI", e)
@@ -249,13 +278,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshFileList() {
+        val context = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
+            val pdfList = mutableListOf<File>()
+            val scannedPaths = mutableSetOf<String>()
+            
+            // 1. Query MediaStore
             try {
-                val dir = PDFManager.getOmniPdfDirectory(getApplication())
-                val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".pdf") }?.toList() ?: emptyList()
-                _availableFiles.value = files.sortedByDescending { it.lastModified() }
+                val projection = arrayOf(
+                    android.provider.MediaStore.Files.FileColumns._ID,
+                    android.provider.MediaStore.Files.FileColumns.DISPLAY_NAME,
+                    android.provider.MediaStore.Files.FileColumns.SIZE,
+                    android.provider.MediaStore.Files.FileColumns.DATE_MODIFIED,
+                    android.provider.MediaStore.Files.FileColumns.DATA
+                )
+                val selection = "${android.provider.MediaStore.Files.FileColumns.MIME_TYPE} = ?"
+                val selectionArgs = arrayOf("application/pdf")
+                val contentResolver = context.contentResolver
+                
+                val uris = listOf(
+                    android.provider.MediaStore.Files.getContentUri("external"),
+                    android.provider.MediaStore.Files.getContentUri("internal")
+                )
+                
+                for (uri in uris) {
+                    contentResolver.query(uri, projection, selection, selectionArgs, null)?.use { cursor ->
+                        val dataIndex = cursor.getColumnIndex(android.provider.MediaStore.Files.FileColumns.DATA)
+                        if (dataIndex != -1) {
+                            while (cursor.moveToNext()) {
+                                val path = cursor.getString(dataIndex)
+                                if (!path.isNullOrEmpty()) {
+                                    val file = File(path)
+                                    if (file.exists() && file.length() > 0 && !scannedPaths.contains(file.absolutePath)) {
+                                        pdfList.add(file)
+                                        scannedPaths.add(file.absolutePath)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             } catch (e: Exception) {
-                Log.e("MainViewModel", "Error fetching file list", e)
+                Log.e("MainViewModel", "Error querying MediaStore", e)
+            }
+            
+            // 2. Walk filesystem as a fallback or recursive scanner
+            try {
+                val rootDir = File("/storage/emulated/0/")
+                if (rootDir.exists() && rootDir.isDirectory) {
+                    scanDirectoryForPdfs(rootDir, pdfList, scannedPaths)
+                }
+            } catch (e: Exception) {
+                Log.e("MainViewModel", "Error walking filesystem", e)
+            }
+            
+            // Also include OmniPDF directory
+            try {
+                val omniDir = PDFManager.getOmniPdfDirectory(context)
+                if (omniDir.exists()) {
+                    scanDirectoryForPdfs(omniDir, pdfList, scannedPaths)
+                }
+            } catch (e: Exception) {
+                Log.e("MainViewModel", "Error scanning OmniPDF directory", e)
+            }
+
+            _availableFiles.value = pdfList.sortedByDescending { it.lastModified() }
+        }
+    }
+
+    private fun scanDirectoryForPdfs(directory: File, list: MutableList<File>, scanned: MutableSet<String>) {
+        val files = directory.listFiles() ?: return
+        for (file in files) {
+            if (file.isDirectory) {
+                if (!file.name.startsWith(".") && file.name != "Android") {
+                    scanDirectoryForPdfs(file, list, scanned)
+                }
+            } else if (file.isFile && file.name.endsWith(".pdf", ignoreCase = true)) {
+                if (!scanned.contains(file.absolutePath) && file.length() > 0) {
+                    list.add(file)
+                    scanned.add(file.absolutePath)
+                }
             }
         }
     }
@@ -580,6 +682,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _watermarkOutputName.value = name
     }
 
+    fun updateWatermarkPlacement(x: Float, y: Float) {
+        _watermarkXPercent.value = x.coerceIn(0.01f, 0.99f)
+        _watermarkYPercent.value = y.coerceIn(0.01f, 0.99f)
+    }
+
+    fun updateWatermarkScale(scale: Float) {
+        _watermarkScale.value = scale.coerceIn(0.2f, 5.0f)
+    }
+
     fun executeWatermark() {
         val file = _selectedFile.value
         if (file == null) {
@@ -598,6 +709,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _watermarkText.value,
                     _watermarkOpacity.value,
                     _watermarkRotation.value,
+                    _watermarkXPercent.value,
+                    _watermarkYPercent.value,
+                    _watermarkScale.value,
                     _watermarkOutputName.value
                 )
                 _selectedFile.value = watermarkedFile
@@ -613,8 +727,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // 8. PDF to Image Actions
-    fun executePdfToImage() {
+    // 8. Compress PDF Actions
+    fun updateCompressQuality(quality: Float) {
+        _compressQuality.value = quality.coerceIn(10f, 100f)
+    }
+
+    fun updateCompressOutputName(name: String) {
+        _compressOutputName.value = name
+    }
+
+    fun executeCompress() {
         val file = _selectedFile.value
         if (file == null) {
             _statusMessage.value = t("tool_viewer_no_file")
@@ -626,10 +748,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _statusMessage.value = t("status_processing")
             _isSuccess.value = null
             try {
-                val exported = PDFManager.convertPdfToImages(getApplication(), file)
+                val compressedFile = PDFManager.compressPdf(
+                    getApplication(),
+                    file,
+                    _compressQuality.value.toInt(),
+                    _compressOutputName.value
+                )
+                _selectedFile.value = compressedFile
+                refreshFileList()
                 _isSuccess.value = true
-                _exportedImagePaths.value = exported.map { it.absolutePath }
-                _statusMessage.value = "${t("status_success")}\nExported ${exported.size} pages to Pictures/OmniPDF_Images/"
+                _statusMessage.value = "${t("status_success")}\n-> ${compressedFile.name}"
             } catch (e: Exception) {
                 _isSuccess.value = false
                 _statusMessage.value = "${t("status_error")} ${e.message}"
@@ -639,8 +767,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // 9. Extract Images Actions
-    fun executeExtractImages() {
+    // 9. Rotate PDF Actions
+    fun updateRotateAngle(angle: Float) {
+        _rotateAngle.value = angle
+    }
+
+    fun updateRotateOutputName(name: String) {
+        _rotateOutputName.value = name
+    }
+
+    fun executeRotate() {
         val file = _selectedFile.value
         if (file == null) {
             _statusMessage.value = t("tool_viewer_no_file")
@@ -652,10 +788,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _statusMessage.value = t("status_processing")
             _isSuccess.value = null
             try {
-                val extracted = PDFManager.extractImagesFromPdf(getApplication(), file)
+                val rotatedFile = PDFManager.rotatePdf(
+                    getApplication(),
+                    file,
+                    _rotateAngle.value,
+                    _rotateOutputName.value
+                )
+                _selectedFile.value = rotatedFile
+                refreshFileList()
                 _isSuccess.value = true
-                _exportedImagePaths.value = extracted.map { it.absolutePath }
-                _statusMessage.value = "${t("status_success")}\nRipped ${extracted.size} illustrations to Pictures/OmniPDF_Extracted/"
+                _statusMessage.value = "${t("status_success")}\n-> ${rotatedFile.name}"
+            } catch (e: Exception) {
+                _isSuccess.value = false
+                _statusMessage.value = "${t("status_error")} ${e.message}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    // 10. Extract Text Actions
+    fun executeExtractText() {
+        val file = _selectedFile.value
+        if (file == null) {
+            _statusMessage.value = t("tool_viewer_no_file")
+            _isSuccess.value = false
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isProcessing.value = true
+            _statusMessage.value = t("status_processing")
+            _isSuccess.value = null
+            try {
+                val text = PDFManager.extractTextFromPdf(getApplication(), file)
+                _extractedText.value = text
+                _isSuccess.value = true
+                _statusMessage.value = t("status_success")
+            } catch (e: Exception) {
+                _isSuccess.value = false
+                _statusMessage.value = "${t("status_error")} ${e.message}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    // 11. Kill Password Actions
+    fun updateKillPasswordInput(pass: String) {
+        _killPasswordInput.value = pass
+    }
+
+    fun updateKillPasswordOutputName(name: String) {
+        _killPasswordOutputName.value = name
+    }
+
+    fun executeKillPassword() {
+        val file = _selectedFile.value
+        if (file == null) {
+            _statusMessage.value = t("tool_viewer_no_file")
+            _isSuccess.value = false
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _isProcessing.value = true
+            _statusMessage.value = t("status_processing")
+            _isSuccess.value = null
+            try {
+                val unlockedFile = File(
+                    PDFManager.getOmniPdfDirectory(getApplication()),
+                    if (_killPasswordOutputName.value.endsWith(".pdf")) _killPasswordOutputName.value else "${_killPasswordOutputName.value}.pdf"
+                )
+                val success = PDFManager.decryptPdf(
+                    getApplication(),
+                    file,
+                    _killPasswordInput.value,
+                    unlockedFile
+                )
+                if (success && unlockedFile.exists() && unlockedFile.length() > 0L) {
+                    _selectedFile.value = unlockedFile
+                    refreshFileList()
+                    _isSuccess.value = true
+                    _statusMessage.value = "${t("status_success")}\n-> ${unlockedFile.name}"
+                } else {
+                    _isSuccess.value = false
+                    _statusMessage.value = "Incorrect password or decryption failed."
+                }
             } catch (e: Exception) {
                 _isSuccess.value = false
                 _statusMessage.value = "${t("status_error")} ${e.message}"

@@ -48,15 +48,16 @@ fun DashboardScreen(
 
     val tools = remember {
         listOf(
-            PDFTool("scanner", "tool_scanner_title", "tool_scanner_desc", Icons.Default.CameraAlt, EmeraldGreen),
             PDFTool("viewer", "tool_viewer_title", "tool_viewer_desc", Icons.Default.MenuBook, RoyalBlue),
-            PDFTool("split", "tool_split_title", "tool_split_desc", Icons.Default.ContentCut, WarmOrange),
             PDFTool("merge", "tool_merge_title", "tool_merge_desc", Icons.Default.MergeType, CrimsonRed),
+            PDFTool("split", "tool_split_title", "tool_split_desc", Icons.Default.ContentCut, WarmOrange),
+            PDFTool("compress", "tool_compress_title", "tool_compress_desc", Icons.Default.Compress, RoyalBlue),
             PDFTool("sign", "tool_sign_title", "tool_sign_desc", Icons.Default.Gesture, DeepIndigo),
-            PDFTool("encrypt", "tool_encrypt_title", "tool_encrypt_desc", Icons.Default.EnhancedEncryption, CrimsonRed),
             PDFTool("watermark", "tool_watermark_title", "tool_watermark_desc", Icons.Default.BrandingWatermark, WarmOrange),
-            PDFTool("pdftoimg", "tool_pdftoimg_title", "tool_pdftoimg_desc", Icons.Default.Image, EmeraldGreen),
-            PDFTool("extract", "tool_extract_title", "tool_extract_desc", Icons.Default.CropOriginal, DeepIndigo)
+            PDFTool("encrypt", "tool_encrypt_title", "tool_encrypt_desc", Icons.Default.EnhancedEncryption, CrimsonRed),
+            PDFTool("kill_password", "tool_kill_password_title", "tool_kill_password_desc", Icons.Default.NoEncryption, CrimsonRed),
+            PDFTool("rotate", "tool_rotate_title", "tool_rotate_desc", Icons.Default.RotateRight, DeepIndigo),
+            PDFTool("extract_text", "tool_extract_text_title", "tool_extract_text_desc", Icons.Default.TextFields, EmeraldGreen)
         )
     }
 

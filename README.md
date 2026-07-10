@@ -1,61 +1,21 @@
-# OmniPDF 
+<div align="center">
+<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
+</div>
 
-![Kotlin](https://img.shields.io/badge/Kotlin-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
-![Android](https://img.shields.io/badge/Android-3DDC84?style=flat-square&logo=android&logoColor=white)
-![Jetpack Compose](https://img.shields.io/badge/Jetpack_Compose-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-green?style=flat-square)
-![Status](https://img.shields.io/badge/Status-Active-brightgreen?style=flat-square)
+# Run and deploy your AI Studio app
 
-A powerful, privacy-focused, all-in-one PDF toolkit that runs entirely on your Android device.
+This contains everything you need to run your app locally.
 
-##  Features
+View your app in AI Studio: https://ai.studio/apps/ecf1d2ea-b4fc-406c-8d30-dded36aa37a3
 
-OmniPDF offers a complete suite of PDF utilities to handle all your document needs:
+## Run Locally
 
-- **Document Scanning** - Convert physical documents into digital PDFs with high-quality scanning
-- **PDF Viewing** - Read and navigate PDF documents smoothly and efficiently
-- **Merging** - Combine multiple PDF files into a single document
-- **Splitting** - Divide PDF documents into separate files by page
-- **Digital Signing** - Sign PDF documents with digital signatures
-- **Encryption** - Secure your PDFs with password protection
-- **Watermarking** - Add watermarks to your PDF pages
-- **PDF-to-Image Conversion** - Convert PDF pages to image formats
-- **Image Extraction** - Extract images embedded in PDF documents
+**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
 
-##  Privacy First
 
-OmniPDF is designed with privacy in mind. All processing happens locally on your device—no data is sent to external servers or third-party services. Your documents remain completely under your control.
-
-##  Getting Started
-
-### Prerequisites
-- Android device (version 5.1 or higher)
-- Kotlin development environment (for development)
-
-### Installation
-1. Clone the repository:
-```bash
-git clone https://github.com/mahmudulharham02/OmniPDF.git
-cd OmniPDF
-```
-
-2. Open the project in Android Studio
-
-3. Build and run the application:
-```bash
-./gradlew build
-```
-
-##  Contributing
-
-Contributions are welcome! To contribute:
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-##  Support
-
-For issues, bug reports, or feature requests, please [open an issue](https://github.com/mahmudulharham02/OmniPDF/issues) on GitHub.
+1. Open Android Studio
+2. Select **Open** and choose the directory containing this project
+3. Allow Android Studio to fix any incompatibilities as it imports the project.
+4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
+5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
+6. Run the app on an emulator or physical device

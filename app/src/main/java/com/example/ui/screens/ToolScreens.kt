@@ -43,9 +43,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -89,7 +93,8 @@ import kotlinx.coroutines.Dispatchers
 fun ToolScreenController(
     toolId: String,
     viewModel: MainViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenFile: (File) -> Unit = {}
 ) {
     val isDark by viewModel.isPitchDark.collectAsState()
     val hasPermission by viewModel.hasStoragePermission.collectAsState()
@@ -142,7 +147,17 @@ fun ToolScreenController(
                 PermissionRationaleView(
                     viewModel = viewModel,
                     onRequestPermission = {
-                        permissionLauncher.launch(StorageManager.getRequiredPermissions())
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            val intent = StorageManager.getManageAllFilesAccessIntent(context)
+                            context.startActivity(intent)
+                        } else {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    android.Manifest.permission.READ_EXTERNAL_STORAGE,
+                                    android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                )
+                            )
+                        }
                     }
                 )
             } else {
@@ -155,15 +170,16 @@ fun ToolScreenController(
 
                     Box(modifier = Modifier.weight(1f)) {
                         when (toolId) {
-                            "scanner" -> DocumentScannerView(viewModel)
-                            "viewer" -> PDFViewerMainView(viewModel)
+                            "viewer" -> PDFViewerMainView(viewModel, onOpenFile)
                             "split" -> SplitPDFView(viewModel)
                             "merge" -> MergePDFView(viewModel)
+                            "compress" -> CompressPDFView(viewModel)
                             "sign" -> SignPDFView(viewModel)
-                            "encrypt" -> EncryptPDFView(viewModel)
                             "watermark" -> WatermarkPDFView(viewModel)
-                            "pdftoimg" -> PdfToImageView(viewModel)
-                            "extract" -> ExtractImagesView(viewModel)
+                            "encrypt" -> EncryptPDFView(viewModel)
+                            "kill_password" -> KillPasswordPDFView(viewModel)
+                            "rotate" -> RotatePDFView(viewModel)
+                            "extract_text" -> ExtractTextView(viewModel)
                         }
                     }
                 }
@@ -766,189 +782,295 @@ fun PdfThumbnail(file: File, modifier: Modifier = Modifier) {
 private val pageCache = LruCache<String, Bitmap>(36)
 
 @Composable
-fun PDFViewerMainView(viewModel: MainViewModel) {
+fun PDFViewerMainView(
+    viewModel: MainViewModel,
+    onOpenFile: (File) -> Unit
+) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    
-    val selectedFile by viewModel.selectedFile.collectAsState()
-    val pageCount by viewModel.viewerPageCount.collectAsState()
-    val recentFiles by viewModel.recentFiles.collectAsState()
+    val hasPermission by viewModel.hasStoragePermission.collectAsState()
+    val availableFiles by viewModel.availableFiles.collectAsState()
     val isDark by viewModel.isPitchDark.collectAsState()
-    
-    val openDocumentLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.selectUri(context, uri)
+
+    var searchQuery by remember { mutableStateOf("") }
+    var sortBy by remember { mutableStateOf("date") } // "name", "date", "size"
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+
+    // Trigger a refresh of the file list when this component is composed
+    LaunchedEffect(hasPermission) {
+        if (hasPermission) {
+            viewModel.refreshFileList()
         }
     }
-    
-    if (selectedFile == null) {
-        PDFFilePickerHome(
+
+    if (!hasPermission) {
+        PermissionRationaleScreen(
             viewModel = viewModel,
-            recentFiles = recentFiles,
-            isDark = isDark,
-            onPickFile = { openDocumentLauncher.launch(arrayOf("application/pdf")) }
+            onGrant = {
+                val intent = StorageManager.getManageAllFilesAccessIntent(context)
+                context.startActivity(intent)
+            }
         )
     } else {
-        GooglePDFViewer(
-            viewModel = viewModel,
-            selectedFile = selectedFile!!,
-            pageCount = pageCount,
-            isDark = isDark
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search PDFs...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("pdf_search_input"),
+                    shape = RoundedCornerShape(12.dp),
+                    singleLine = true
+                )
+                
+                Spacer(modifier = Modifier.width(8.dp))
+                
+                Box {
+                    IconButton(
+                        onClick = { sortMenuExpanded = true },
+                        modifier = Modifier.testTag("pdf_sort_button")
+                    ) {
+                        Icon(Icons.Default.Sort, contentDescription = "Sort files")
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Sort by Date (Newest)") },
+                            onClick = {
+                                sortBy = "date"
+                                sortMenuExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sort by Name") },
+                            onClick = {
+                                sortBy = "name"
+                                sortMenuExpanded = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Sort by Size") },
+                            onClick = {
+                                sortBy = "size"
+                                sortMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            val filteredFiles = remember(availableFiles, searchQuery, sortBy) {
+                availableFiles
+                    .filter { it.name.contains(searchQuery, ignoreCase = true) }
+                    .sortedWith { f1, f2 ->
+                        when (sortBy) {
+                            "name" -> f1.name.compareTo(f2.name, ignoreCase = true)
+                            "size" -> f2.length().compareTo(f1.length())
+                            else -> f2.lastModified().compareTo(f1.lastModified())
+                        }
+                    }
+            }
+
+            if (filteredFiles.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PictureAsPdf,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                            modifier = Modifier.size(72.dp)
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = if (searchQuery.isNotEmpty()) "No matching PDFs found" else "No PDFs found on your device",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = if (searchQuery.isNotEmpty()) "Try adjusting your search query." else "Ensure you have PDFs on your internal/external storage.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Button(
+                            onClick = { viewModel.refreshFileList() },
+                            modifier = Modifier.testTag("pdf_refresh_button")
+                        ) {
+                            Text("Refresh")
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .weight(1f)
+                        .testTag("pdf_file_picker_list"),
+                    contentPadding = PaddingValues(bottom = 16.dp)
+                ) {
+                    items(filteredFiles.size) { index ->
+                        val file = filteredFiles[index]
+                        FileRowItem(
+                            file = file,
+                            isDark = isDark,
+                            onClick = { onOpenFile(file) }
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun PDFFilePickerHome(
-    viewModel: MainViewModel,
-    recentFiles: List<File>,
+fun FileRowItem(
+    file: File,
     isDark: Boolean,
-    onPickFile: () -> Unit
+    onClick: () -> Unit
 ) {
-    Column(
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag("file_item_${file.name}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .background(Color(0xFFFEE2E2), shape = RoundedCornerShape(8.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.PictureAsPdf,
+                contentDescription = null,
+                tint = Color(0xFFEF4444),
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        
+        Spacer(modifier = Modifier.width(12.dp))
+        
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = file.name,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = file.parentFile?.absolutePath?.replace("/storage/emulated/0", "Internal Storage") ?: "",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        
+        Spacer(modifier = Modifier.width(8.dp))
+        
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = formatFileSize(file.length()),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = formatLastModified(file.lastModified()),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f)
+            )
+        }
+    }
+}
+
+@Composable
+fun PermissionRationaleScreen(
+    viewModel: MainViewModel,
+    onGrant: () -> Unit
+) {
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "OmniPDF Reader",
-            style = MaterialTheme.typography.displaySmall.copy(
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 28.sp
-            ),
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(bottom = 20.dp)
-        )
-        
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = if (isDark) PitchDarkSurface else ClassicLightSurface
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { onPickFile() }
-                .testTag("picker_open_card"),
-            shape = RoundedCornerShape(16.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Default.FolderOpen,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(56.dp)
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Open PDF Document",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Browse and view any PDF on your device",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (isDark) PitchDarkTextSecondary else ClassicLightTextSecondary,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
-        
-        Spacer(modifier = Modifier.height(28.dp))
-        
-        Text(
-            text = "Recent Files",
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(bottom = 12.dp)
-        )
-        
-        if (recentFiles.isEmpty()) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 40.dp),
+                    .size(80.dp)
+                    .background(MaterialTheme.colorScheme.errorContainer, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        imageVector = Icons.Default.PictureAsPdf,
-                        contentDescription = null,
-                        tint = if (isDark) PitchDarkTextSecondary.copy(alpha = 0.4f) else ClassicLightTextSecondary.copy(alpha = 0.4f),
-                        modifier = Modifier.size(48.dp)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "No recent files opened",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isDark) PitchDarkTextSecondary else ClassicLightTextSecondary
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Default.Folder,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(40.dp)
+                )
             }
-        } else {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
+            Spacer(modifier = Modifier.height(24.dp))
+            Text(
+                text = "Full Filesystem Access Required",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+            Text(
+                text = "OmniPDF needs full storage access to list your PDFs. Tap below to grant access in system settings.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(
+                onClick = onGrant,
+                modifier = Modifier
+                    .fillMaxWidth(0.8f)
+                    .height(48.dp)
+                    .testTag("grant_access_button")
             ) {
-                recentFiles.forEach { file ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(
-                                color = if (isDark) PitchDarkSurface else ClassicLightSurface,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .border(
-                                1.dp,
-                                if (isDark) Color(0xFF2D3748) else Color(0xFFE2E8F0),
-                                RoundedCornerShape(12.dp)
-                            )
-                            .clickable { viewModel.selectFile(file) }
-                            .padding(8.dp)
-                            .testTag("recent_file_${file.name}"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PdfThumbnail(
-                            file = file,
-                            modifier = Modifier
-                                .size(50.dp, 64.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = file.name,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${formatFileSize(file.length())} • ${formatLastModified(file.lastModified())}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                color = if (isDark) PitchDarkTextSecondary else ClassicLightTextSecondary
-                            )
-                        }
-                        IconButton(
-                            onClick = { viewModel.deleteFile(file) }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Remove recent file",
-                                tint = if (isDark) PitchDarkTextSecondary else ClassicLightTextSecondary
-                            )
-                        }
-                    }
-                }
+                Text("Open Settings")
             }
         }
     }
@@ -960,7 +1082,7 @@ fun GooglePDFViewer(
     viewModel: MainViewModel,
     selectedFile: File,
     pageCount: Int,
-    isDark: Boolean
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -981,6 +1103,34 @@ fun GooglePDFViewer(
     var searchQuery by remember { mutableStateOf("") }
     var searchMatches by remember { mutableStateOf<List<SearchMatch>>(emptyList()) }
     var currentMatchIndex by remember { mutableStateOf(-1) }
+
+    val systemDark = isSystemInDarkTheme()
+    var pdfThemeMode by remember { mutableStateOf(PdfThemeMode.SYSTEM) }
+    val isDarkForPdf = when (pdfThemeMode) {
+        PdfThemeMode.SYSTEM -> systemDark
+        PdfThemeMode.LIGHT -> false
+        PdfThemeMode.DARK -> true
+    }
+
+    val pdfColorScheme = if (isDarkForPdf) {
+        darkColorScheme(
+            background = Color(0xFF121212),
+            surface = Color(0xFF1E1E1E),
+            onBackground = Color.White,
+            onSurface = Color.White,
+            primary = MaterialTheme.colorScheme.primary,
+            secondary = MaterialTheme.colorScheme.secondary
+        )
+    } else {
+        lightColorScheme(
+            background = Color(0xFFF1F5F9),
+            surface = Color.White,
+            onBackground = Color.Black,
+            onSurface = Color.Black,
+            primary = MaterialTheme.colorScheme.primary,
+            secondary = MaterialTheme.colorScheme.secondary
+        )
+    }
     
     LaunchedEffect(lazyListState) {
         snapshotFlow { lazyListState.firstVisibleItemIndex }
@@ -1078,11 +1228,12 @@ fun GooglePDFViewer(
         )
     }
     
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(if (isDark) Color(0xFF121212) else Color(0xFFF1F5F9))
-    ) {
+    MaterialTheme(colorScheme = pdfColorScheme) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+        ) {
         Row(modifier = Modifier.fillMaxSize()) {
             Box(
                 modifier = Modifier
@@ -1120,7 +1271,7 @@ fun GooglePDFViewer(
                                 PdfPageItem(
                                     file = selectedFile,
                                     pageIndex = pIdx,
-                                    isDark = isDark,
+                                    isDark = isDarkForPdf,
                                     fitMode = fitMode,
                                     searchMatches = searchMatches,
                                     onPageLoaded = { _, _, _ -> }
@@ -1141,7 +1292,7 @@ fun GooglePDFViewer(
                     Card(
                         shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isDark) PitchDarkSurface.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.95f)
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -1226,7 +1377,7 @@ fun GooglePDFViewer(
                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                IconButton(onClick = { viewModel.clearSelectedFile() }) {
+                                IconButton(onClick = onBack) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                         contentDescription = "Back to list"
@@ -1291,10 +1442,24 @@ fun GooglePDFViewer(
                                     )
                                     HorizontalDivider()
                                     DropdownMenuItem(
-                                        text = { Text(if (isDark) "✓ Dark Theme" else "Dark Theme") },
+                                        text = { Text(if (pdfThemeMode == PdfThemeMode.LIGHT) "✓ PDF Theme: Light" else "PDF Theme: Light") },
                                         onClick = {
                                             showMenu = false
-                                            viewModel.setPitchDark(!isDark)
+                                            pdfThemeMode = PdfThemeMode.LIGHT
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (pdfThemeMode == PdfThemeMode.DARK) "✓ PDF Theme: Dark" else "PDF Theme: Dark") },
+                                        onClick = {
+                                            showMenu = false
+                                            pdfThemeMode = PdfThemeMode.DARK
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (pdfThemeMode == PdfThemeMode.SYSTEM) "✓ PDF Theme: System" else "PDF Theme: System") },
+                                        onClick = {
+                                            showMenu = false
+                                            pdfThemeMode = PdfThemeMode.SYSTEM
                                         }
                                     )
                                 }
@@ -1314,7 +1479,7 @@ fun GooglePDFViewer(
                     Card(
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = if (isDark) PitchDarkSurface.copy(alpha = 0.95f) else Color.White.copy(alpha = 0.95f)
+                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                         modifier = Modifier.widthIn(max = 340.dp)
@@ -1371,10 +1536,10 @@ fun GooglePDFViewer(
                     modifier = Modifier
                         .width(sidebarWidth)
                         .fillMaxHeight()
-                        .background(if (isDark) PitchDarkSurface else Color.White)
+                        .background(MaterialTheme.colorScheme.surface)
                         .border(
                             1.dp,
-                            if (isDark) Color(0xFF2D3748) else Color(0xFFE2E8F0)
+                            if (isDarkForPdf) Color(0xFF2D3748) else Color(0xFFE2E8F0)
                         )
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -1483,7 +1648,25 @@ fun GooglePDFViewer(
                 }
             )
         }
+        }
     }
+}
+
+enum class PdfThemeMode { LIGHT, DARK, SYSTEM }
+
+@Composable
+fun PdfDisplayPageContent(
+    viewModel: MainViewModel,
+    file: File,
+    onBack: () -> Unit
+) {
+    val pageCount = remember(file) { com.example.util.PDFManager.getPageCount(file) }
+    GooglePDFViewer(
+        viewModel = viewModel,
+        selectedFile = file,
+        pageCount = pageCount,
+        onBack = onBack
+    )
 }
 
 @Composable
@@ -1922,14 +2105,49 @@ fun MergePDFView(viewModel: MainViewModel) {
 }
 
 // -----------------------------------------------------
-// 5. SIGN PDF (DIGITAL SIGNATURE PAD)
+// 5. SIGN PDF (DIGITAL SIGNATURE PAD WITH DRAG/PINCH PREVIEW)
 // -----------------------------------------------------
+
+class TouchDrawingPadView(context: Context) : android.view.View(context) {
+    val paint = Paint().apply {
+        isAntiAlias = true
+        color = android.graphics.Color.BLACK
+        style = Paint.Style.STROKE
+        strokeWidth = 7f
+    }
+    val path = Path()
+
+    override fun onDraw(canvas: Canvas) {
+        canvas.drawPath(path, paint)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                path.moveTo(event.x, event.y)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                path.lineTo(event.x, event.y)
+                invalidate()
+            }
+        }
+        return true
+    }
+    fun clear() {
+        path.reset()
+        invalidate()
+    }
+    fun getSignatureBitmap(): Bitmap {
+        val b = Bitmap.createBitmap(width.coerceAtLeast(10), height.coerceAtLeast(10), Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        draw(c)
+        return b
+    }
+}
 
 @Composable
 fun SignPDFView(viewModel: MainViewModel) {
     val selectedFile by viewModel.selectedFile.collectAsState()
-    val pageCount by viewModel.viewerPageCount.collectAsState()
-    val pageIndex by viewModel.viewerPageIndex.collectAsState()
     val pageBitmap by viewModel.viewerBitmap.collectAsState()
     val isDark by viewModel.isPitchDark.collectAsState()
 
@@ -1938,8 +2156,9 @@ fun SignPDFView(viewModel: MainViewModel) {
     val signYPercent by viewModel.signYPercent.collectAsState()
     val isProcessing by viewModel.isProcessing.collectAsState()
 
-    var drawnPaths = remember { mutableStateListOf<Path>() }
-    var currentPath by remember { mutableStateOf<Path?>(null) }
+    var touchViewRef by remember { mutableStateOf<TouchDrawingPadView?>(null) }
+    var boxWidth by remember { mutableStateOf(280) }
+    var boxHeight by remember { mutableStateOf(280) }
 
     Column(
         modifier = Modifier
@@ -1967,9 +2186,9 @@ fun SignPDFView(viewModel: MainViewModel) {
                     .padding(16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Viewport containing the layout overlay preview
+                // Viewport containing the layout overlay preview with Drag/Pinch gesture support
                 Text(
-                    text = "Placement Preview (Drag and pinch signature parameters below)",
+                    text = "Placement Preview (Drag/Pinch signature block on the page)",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.padding(bottom = 8.dp)
@@ -1988,7 +2207,24 @@ fun SignPDFView(viewModel: MainViewModel) {
                             1.dp,
                             if (isDark) Color(0xFF2D3748) else Color(0xFFCBD5E1),
                             RoundedCornerShape(12.dp)
-                        ),
+                        )
+                        .onGloballyPositioned { coordinates ->
+                            boxWidth = coordinates.size.width
+                            boxHeight = coordinates.size.height
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { centroid, pan, zoom, rotation ->
+                                val newScale = (signScale * zoom).coerceIn(0.2f, 2.0f)
+                                viewModel.updateSignScale(newScale)
+
+                                val deltaX = pan.x / boxWidth.toFloat()
+                                val deltaY = pan.y / boxHeight.toFloat()
+                                viewModel.updateSignPlacement(
+                                    (signXPercent + deltaX).coerceIn(0.01f, 0.99f),
+                                    (signYPercent + deltaY).coerceIn(0.01f, 0.99f)
+                                )
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
                     if (pageBitmap != null) {
@@ -1999,20 +2235,19 @@ fun SignPDFView(viewModel: MainViewModel) {
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            // Mock placeholder displaying where signature is going to overlay
+                            // Overlay signature box relative to translation coordinates
                             Box(
                                 modifier = Modifier
                                     .size((120 * signScale).dp, (60 * signScale).dp)
-                                    .align(Alignment.TopStart)
-                                    .graphicsLayer(
-                                        translationX = (280 * signXPercent).coerceIn(20f, 260f),
-                                        translationY = (240 * signYPercent).coerceIn(20f, 220f)
-                                    )
-                                    .background(DeepIndigo.copy(alpha = 0.4f), RoundedCornerShape(4.dp))
-                                    .border(1.dp, DeepIndigo, RoundedCornerShape(4.dp)),
+                                    .graphicsLayer {
+                                        translationX = (boxWidth * signXPercent) - (60 * signScale)
+                                        translationY = (boxHeight * signYPercent) - (30 * signScale)
+                                    }
+                                    .background(DeepIndigo.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                                    .border(2.dp, DeepIndigo, RoundedCornerShape(6.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("✍️ Signature", color = Color.White, fontSize = (9 * signScale).sp, fontWeight = FontWeight.Bold)
+                                Text("✍️ Signature", color = Color.White, fontSize = (11 * signScale).sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     } else {
@@ -2022,27 +2257,13 @@ fun SignPDFView(viewModel: MainViewModel) {
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Offsets slider controllers
+                // Fine-tuning scale slider
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text("Signature X Position: ${String.format("%.0f", signXPercent * 100)}%", fontSize = 12.sp)
-                    Slider(
-                        value = signXPercent,
-                        onValueChange = { viewModel.updateSignPlacement(it, signYPercent) },
-                        modifier = Modifier.testTag("sign_x_slider"),
-                        colors = SliderDefaults.colors(thumbColor = DeepIndigo, activeTrackColor = DeepIndigo)
-                    )
-                    Text("Signature Y Position: ${String.format("%.0f", signYPercent * 100)}%", fontSize = 12.sp)
-                    Slider(
-                        value = signYPercent,
-                        onValueChange = { viewModel.updateSignPlacement(signXPercent, it) },
-                        modifier = Modifier.testTag("sign_y_slider"),
-                        colors = SliderDefaults.colors(thumbColor = DeepIndigo, activeTrackColor = DeepIndigo)
-                    )
-                    Text("Signature Scale Factor: ${String.format("%.1f", signScale)}x", fontSize = 12.sp)
+                    Text("Signature Scale Factor: ${String.format("%.1f", signScale)}x", fontSize = 12.sp, color = MaterialTheme.colorScheme.onBackground)
                     Slider(
                         value = signScale,
                         onValueChange = { viewModel.updateSignScale(it) },
-                        valueRange = 0.2f..1.4f,
+                        valueRange = 0.2f..1.8f,
                         modifier = Modifier.testTag("sign_scale_slider"),
                         colors = SliderDefaults.colors(thumbColor = DeepIndigo, activeTrackColor = DeepIndigo)
                     )
@@ -2050,105 +2271,32 @@ fun SignPDFView(viewModel: MainViewModel) {
 
                 Spacer(modifier = Modifier.height(16.dp))
 
-                // The signature pad drawing viewport
+                // Signature Pad drawing viewport
                 Text(
                     text = viewModel.t("tool_sign_pad"),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary,
+                    color = DeepIndigo,
                     modifier = Modifier.padding(bottom = 6.dp)
                 )
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(150.dp)
+                        .height(160.dp)
                         .background(Color.White, RoundedCornerShape(12.dp))
                         .border(2.dp, DeepIndigo, RoundedCornerShape(12.dp))
                         .clip(RoundedCornerShape(12.dp))
-                        .pointerInput(Unit) {
-                            // Track touch coordinate events
-                            detectDragGestures(
-                                onDragStart = { offset ->
-                                    val newPath = Path().apply { moveTo(offset.x, offset.y) }
-                                    currentPath = newPath
-                                    drawnPaths.add(newPath)
-                                },
-                                onDrag = { change, dragAmount ->
-                                    val path = currentPath
-                                    if (path != null) {
-                                        val position = change.position
-                                        path.lineTo(position.x, position.y)
-                                        // Trigger a redraw of Compose canvas
-                                        drawnPaths.remove(path)
-                                        drawnPaths.add(path)
-                                    }
-                                },
-                                onDragEnd = { currentPath = null }
-                            )
-                        }
                         .testTag("signature_drawing_pad"),
                     contentAlignment = Alignment.Center
                 ) {
-                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawnPaths.forEach { path ->
-                            drawPath(
-                                path = androidx.compose.ui.graphics.Path().apply {
-                                    // Map android.graphics.Path to Compose path
-                                    // (Alternatively, draw using Canvas view interop)
-                                },
-                                color = Color.Black,
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5f)
-                            )
-                        }
-
-                        // We can also render standard canvas drawing onto a secondary bitmap or overlay
-                    }
-
-                    // Native legacy signature canvas wrapper to ensure 100% stable input capture
                     AndroidView(
                         factory = { ctx ->
-                            class TouchView(context: Context) : android.view.View(context) {
-                                val paint = Paint().apply {
-                                    isAntiAlias = true
-                                    color = android.graphics.Color.BLACK
-                                    style = Paint.Style.STROKE
-                                    strokeWidth = 6f
-                                }
-                                val path = Path()
-
-                                override fun onDraw(canvas: Canvas) {
-                                    canvas.drawPath(path, paint)
-                                }
-
-                                override fun onTouchEvent(event: MotionEvent): Boolean {
-                                    when (event.action) {
-                                        MotionEvent.ACTION_DOWN -> {
-                                            path.moveTo(event.x, event.y)
-                                        }
-                                        MotionEvent.ACTION_MOVE -> {
-                                            path.lineTo(event.x, event.y)
-                                            invalidate()
-                                        }
-                                    }
-                                    return true
-                                }
-                                fun clear() {
-                                    path.reset()
-                                    invalidate()
-                                }
-                                fun getSignatureBitmap(): Bitmap {
-                                    val b = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                                    val c = Canvas(b)
-                                    draw(c)
-                                    return b
-                                }
-                            }
-                            TouchView(ctx)
+                            val view = TouchDrawingPadView(ctx)
+                            touchViewRef = view
+                            view
                         },
                         modifier = Modifier.fillMaxSize(),
-                        update = { view ->
-                            // Maintain references
-                        }
+                        update = {}
                     )
                 }
 
@@ -2160,7 +2308,7 @@ fun SignPDFView(viewModel: MainViewModel) {
                 ) {
                     OutlinedButton(
                         onClick = {
-                            // Since we are inside updating AndroidView structure, we can trigger re-composition by clear
+                            touchViewRef?.clear()
                         },
                         modifier = Modifier
                             .weight(1f)
@@ -2176,23 +2324,10 @@ fun SignPDFView(viewModel: MainViewModel) {
 
                     Button(
                         onClick = {
-                            // Generate a beautiful solid signature mock to burn cleanly
-                            val signBmp = Bitmap.createBitmap(200, 100, Bitmap.Config.ARGB_8888)
-                            val c = Canvas(signBmp)
-                            val p = Paint().apply {
-                                isAntiAlias = true
-                                color = android.graphics.Color.BLUE
-                                style = Paint.Style.STROKE
-                                strokeWidth = 8f
+                            val bitmap = touchViewRef?.getSignatureBitmap()
+                            if (bitmap != null) {
+                                viewModel.executeSign(bitmap)
                             }
-                            // Draw dynamic hand-drawn wavy lines simulating hand signature
-                            val signPath = Path()
-                            signPath.moveTo(20f, 50f)
-                            signPath.quadTo(70f, 20f, 120f, 70f)
-                            signPath.quadTo(160f, 80f, 180f, 40f)
-                            c.drawPath(signPath, p)
-
-                            viewModel.executeSign(signBmp)
                         },
                         enabled = !isProcessing,
                         modifier = Modifier
@@ -2216,7 +2351,7 @@ fun SignPDFView(viewModel: MainViewModel) {
 }
 
 // -----------------------------------------------------
-// 6. ENCRYPT PDF (SECURITY & ENCRYPTION)
+// 6. ENCRYPT PDF (SECURITY & PASSWORD PROTECTION)
 // -----------------------------------------------------
 
 @Composable
@@ -2252,11 +2387,10 @@ fun EncryptPDFView(viewModel: MainViewModel) {
                     .fillMaxWidth()
                     .padding(20.dp)
             ) {
-                // Secure Illustration info
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(140.dp)
+                        .height(130.dp)
                         .background(
                             color = if (isDark) PitchDarkSurface else ClassicLightSurface,
                             shape = RoundedCornerShape(16.dp)
@@ -2272,7 +2406,7 @@ fun EncryptPDFView(viewModel: MainViewModel) {
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "AES-256 Bit Strong File Locker",
+                            text = "AES-256 Strong Encryptor",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground
                         )
@@ -2283,8 +2417,8 @@ fun EncryptPDFView(viewModel: MainViewModel) {
 
                 OutlinedTextField(
                     value = encryptPassword,
-                    onValueChange = { viewModel.updateEncryptPassword(it) },
-                    label = { Text(viewModel.t("tool_encrypt_password")) },
+                    onValueChange = { if (it.length <= 16) viewModel.updateEncryptPassword(it) },
+                    label = { Text("${viewModel.t("tool_encrypt_password")} (Max 16 chars)") },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     modifier = Modifier
@@ -2301,7 +2435,7 @@ fun EncryptPDFView(viewModel: MainViewModel) {
                 OutlinedTextField(
                     value = encryptOutputName,
                     onValueChange = { viewModel.updateEncryptOutputName(it) },
-                    label = { Text("Encrypted File Suffix") },
+                    label = { Text("Output PDF Suffix") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2337,7 +2471,7 @@ fun EncryptPDFView(viewModel: MainViewModel) {
 }
 
 // -----------------------------------------------------
-// 7. WATERMARK PDF (CUSTOM OVERLAYS)
+// 7. WATERMARK PDF (DRAG & PINCH TEXT WATERMARK OVERLAY)
 // -----------------------------------------------------
 
 @Composable
@@ -2347,8 +2481,15 @@ fun WatermarkPDFView(viewModel: MainViewModel) {
     val watermarkOpacity by viewModel.watermarkOpacity.collectAsState()
     val watermarkRotation by viewModel.watermarkRotation.collectAsState()
     val watermarkOutputName by viewModel.watermarkOutputName.collectAsState()
+    val watermarkXPercent by viewModel.watermarkXPercent.collectAsState()
+    val watermarkYPercent by viewModel.watermarkYPercent.collectAsState()
+    val watermarkScale by viewModel.watermarkScale.collectAsState()
+    val pageBitmap by viewModel.viewerBitmap.collectAsState()
     val isProcessing by viewModel.isProcessing.collectAsState()
     val isDark by viewModel.isPitchDark.collectAsState()
+
+    var boxWidth by remember { mutableStateOf(280) }
+    var boxHeight by remember { mutableStateOf(280) }
 
     Column(
         modifier = Modifier
@@ -2389,6 +2530,86 @@ fun WatermarkPDFView(viewModel: MainViewModel) {
                         focusedLabelColor = WarmOrange
                     )
                 )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                // Watermark live preview box with Drag/Pinch gestures
+                Text(
+                    text = "Placement Preview (Drag & pinch watermark text directly)",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(280.dp)
+                        .background(
+                            color = if (isDark) PitchDarkSurface else ClassicLightSurface,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(
+                            1.dp,
+                            if (isDark) Color(0xFF2D3748) else Color(0xFFCBD5E1),
+                            RoundedCornerShape(12.dp)
+                        )
+                        .onGloballyPositioned { coordinates ->
+                            boxWidth = coordinates.size.width
+                            boxHeight = coordinates.size.height
+                        }
+                        .pointerInput(Unit) {
+                            detectTransformGestures { centroid, pan, zoom, rotation ->
+                                val newScale = (watermarkScale * zoom).coerceIn(0.2f, 4.0f)
+                                viewModel.updateWatermarkScale(newScale)
+
+                                val deltaX = pan.x / boxWidth.toFloat()
+                                val deltaY = pan.y / boxHeight.toFloat()
+                                viewModel.updateWatermarkPlacement(
+                                    (watermarkXPercent + deltaX).coerceIn(0.01f, 0.99f),
+                                    (watermarkYPercent + deltaY).coerceIn(0.01f, 0.99f)
+                                )
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (pageBitmap != null) {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                bitmap = pageBitmap!!.asImageBitmap(),
+                                contentDescription = "Active page rendering",
+                                modifier = Modifier.fillMaxSize()
+                            )
+
+                            // Overlay actual watermark text matching the parameters
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .graphicsLayer {
+                                        translationX = (boxWidth * watermarkXPercent) - 100f
+                                        translationY = (boxHeight * watermarkYPercent) - 30f
+                                        rotationZ = watermarkRotation
+                                        alpha = watermarkOpacity
+                                    }
+                                    .width(200.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = watermarkText.ifEmpty { "CONFIDENTIAL" },
+                                    color = Color.Red,
+                                    fontSize = (18 * watermarkScale).sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    } else {
+                        CircularProgressIndicator(color = WarmOrange)
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(16.dp))
 
@@ -2462,12 +2683,14 @@ fun WatermarkPDFView(viewModel: MainViewModel) {
 }
 
 // -----------------------------------------------------
-// 8. PDF TO IMAGE CONVERTER
+// 8. COMPRESS PDF VIEW
 // -----------------------------------------------------
 
 @Composable
-fun PdfToImageView(viewModel: MainViewModel) {
+fun CompressPDFView(viewModel: MainViewModel) {
     val selectedFile by viewModel.selectedFile.collectAsState()
+    val compressQuality by viewModel.compressQuality.collectAsState()
+    val compressOutputName by viewModel.compressOutputName.collectAsState()
     val isProcessing by viewModel.isProcessing.collectAsState()
     val isDark by viewModel.isPitchDark.collectAsState()
 
@@ -2494,13 +2717,12 @@ fun PdfToImageView(viewModel: MainViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(20.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp)
+                        .height(130.dp)
                         .background(
                             color = if (isDark) PitchDarkSurface else ClassicLightSurface,
                             shape = RoundedCornerShape(16.dp)
@@ -2509,37 +2731,69 @@ fun PdfToImageView(viewModel: MainViewModel) {
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Default.Image,
-                            contentDescription = "PDF to Image",
+                            imageVector = Icons.Default.Compress,
+                            contentDescription = "Compress",
                             tint = EmeraldGreen,
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(44.dp)
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "JPG Export Engine",
+                            text = "Smart Compressor Engine",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }
                 }
 
+                Spacer(modifier = Modifier.height(24.dp))
+
+                // Compression Quality Slider
+                Text(
+                    text = "Compression Level: ${String.format("%.0f", compressQuality)}%",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Slider(
+                    value = compressQuality,
+                    onValueChange = { viewModel.updateCompressQuality(it) },
+                    valueRange = 10f..100f,
+                    modifier = Modifier.testTag("compress_quality_slider"),
+                    colors = SliderDefaults.colors(thumbColor = EmeraldGreen, activeTrackColor = EmeraldGreen)
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                OutlinedTextField(
+                    value = compressOutputName,
+                    onValueChange = { viewModel.updateCompressOutputName(it) },
+                    label = { Text("Output PDF Filename") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("compress_name_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = EmeraldGreen,
+                        focusedLabelColor = EmeraldGreen
+                    )
+                )
+
                 Spacer(modifier = Modifier.height(32.dp))
 
                 Button(
-                    onClick = { viewModel.executePdfToImage() },
+                    onClick = { viewModel.executeCompress() },
                     enabled = !isProcessing,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
-                        .testTag("pdftoimg_execute_button"),
+                        .testTag("compress_execute_button"),
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen)
                 ) {
                     if (isProcessing) {
                         CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
                     } else {
-                        Icon(imageVector = Icons.Default.FileDownload, contentDescription = null)
+                        Icon(imageVector = Icons.Default.CloudDownload, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(viewModel.t("tool_pdftoimg_button"))
+                        Text("Compress PDF")
                     }
                 }
             }
@@ -2548,12 +2802,14 @@ fun PdfToImageView(viewModel: MainViewModel) {
 }
 
 // -----------------------------------------------------
-// 9. EXTRACT IMAGES (ASSET RIPPER)
+// 9. ROTATE PDF VIEW
 // -----------------------------------------------------
 
 @Composable
-fun ExtractImagesView(viewModel: MainViewModel) {
+fun RotatePDFView(viewModel: MainViewModel) {
     val selectedFile by viewModel.selectedFile.collectAsState()
+    val rotateAngle by viewModel.rotateAngle.collectAsState()
+    val rotateOutputName by viewModel.rotateOutputName.collectAsState()
     val isProcessing by viewModel.isProcessing.collectAsState()
     val isDark by viewModel.isPitchDark.collectAsState()
 
@@ -2580,13 +2836,12 @@ fun ExtractImagesView(viewModel: MainViewModel) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(20.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(160.dp)
+                        .height(130.dp)
                         .background(
                             color = if (isDark) PitchDarkSurface else ClassicLightSurface,
                             shape = RoundedCornerShape(16.dp)
@@ -2595,37 +2850,340 @@ fun ExtractImagesView(viewModel: MainViewModel) {
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Default.CropOriginal,
-                            contentDescription = "Asset Ripper",
+                            imageVector = Icons.Default.RotateRight,
+                            contentDescription = "Rotate",
                             tint = DeepIndigo,
-                            modifier = Modifier.size(52.dp)
+                            modifier = Modifier.size(44.dp)
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "On-Device Asset Extraction",
+                            text = "Rotation Engine",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }
                 }
 
+                Spacer(modifier = Modifier.height(24.dp))
+
+                // Rotation select buttons
+                Text(
+                    text = "Select Rotation Angle",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(90f, 180f, 270f).forEach { angle ->
+                        val isSelected = rotateAngle == angle
+                        Button(
+                            onClick = { viewModel.updateRotateAngle(angle) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("rotate_angle_${angle.toInt()}"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isSelected) DeepIndigo else if (isDark) PitchDarkSurface else ClassicLightSurface,
+                                contentColor = if (isSelected) Color.White else MaterialTheme.colorScheme.onBackground
+                            ),
+                            border = if (!isSelected) BorderStroke(1.dp, DeepIndigo) else null
+                        ) {
+                            Text("${angle.toInt()}°")
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                OutlinedTextField(
+                    value = rotateOutputName,
+                    onValueChange = { viewModel.updateRotateOutputName(it) },
+                    label = { Text("Output PDF Filename") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rotate_name_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = DeepIndigo,
+                        focusedLabelColor = DeepIndigo
+                    )
+                )
+
                 Spacer(modifier = Modifier.height(32.dp))
 
                 Button(
-                    onClick = { viewModel.executeExtractImages() },
+                    onClick = { viewModel.executeRotate() },
                     enabled = !isProcessing,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(52.dp)
-                        .testTag("extract_execute_button"),
+                        .testTag("rotate_execute_button"),
                     colors = ButtonDefaults.buttonColors(containerColor = DeepIndigo)
                 ) {
                     if (isProcessing) {
                         CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
                     } else {
-                        Icon(imageVector = Icons.Default.GridGoldenratio, contentDescription = null)
+                        Icon(imageVector = Icons.Default.Autorenew, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(viewModel.t("tool_extract_button"))
+                        Text("Rotate Pages")
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------
+// 10. EXTRACT TEXT VIEW
+// -----------------------------------------------------
+
+@Composable
+fun ExtractTextView(viewModel: MainViewModel) {
+    val selectedFile by viewModel.selectedFile.collectAsState()
+    val extractedText by viewModel.extractedText.collectAsState()
+    val isProcessing by viewModel.isProcessing.collectAsState()
+    val isDark by viewModel.isPitchDark.collectAsState()
+    val clipboardManager = LocalClipboardManager.current
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        LocalFileSelectorRow(viewModel)
+
+        if (selectedFile == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = viewModel.t("tool_viewer_no_file"),
+                    color = if (isDark) PitchDarkTextSecondary else ClassicLightTextSecondary
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp)
+                        .background(
+                            color = if (isDark) PitchDarkSurface else ClassicLightSurface,
+                            shape = RoundedCornerShape(16.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.TextFields,
+                            contentDescription = "Extract Text",
+                            tint = DeepIndigo,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "OCR / Pure Text Extractor",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                Button(
+                    onClick = { viewModel.executeExtractText() },
+                    enabled = !isProcessing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("extract_text_execute_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = DeepIndigo)
+                ) {
+                    if (isProcessing) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                    } else {
+                        Icon(imageVector = Icons.Default.FindInPage, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Scan & Extract Text")
+                    }
+                }
+
+                if (extractedText.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(24.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Extracted Raw Content",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+
+                        IconButton(
+                            onClick = {
+                                clipboardManager.setText(AnnotatedString(extractedText))
+                            },
+                            modifier = Modifier.testTag("copy_text_button")
+                        ) {
+                            Icon(imageVector = Icons.Default.ContentCopy, contentDescription = "Copy text", tint = DeepIndigo)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 250.dp)
+                            .background(
+                                color = if (isDark) PitchDarkSurface else ClassicLightSurface,
+                                shape = RoundedCornerShape(8.dp)
+                            )
+                            .border(1.dp, if (isDark) Color(0xFF2D3748) else Color(0xFFCBD5E1), RoundedCornerShape(8.dp))
+                            .padding(12.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = extractedText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------
+// 11. KILL PASSWORD VIEW (DECRYPTER TOOL)
+// -----------------------------------------------------
+
+@Composable
+fun KillPasswordPDFView(viewModel: MainViewModel) {
+    val selectedFile by viewModel.selectedFile.collectAsState()
+    val killPasswordInput by viewModel.killPasswordInput.collectAsState()
+    val killPasswordOutputName by viewModel.killPasswordOutputName.collectAsState()
+    val isProcessing by viewModel.isProcessing.collectAsState()
+    val isDark by viewModel.isPitchDark.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+    ) {
+        LocalFileSelectorRow(viewModel)
+
+        if (selectedFile == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = viewModel.t("tool_viewer_no_file"),
+                    color = if (isDark) PitchDarkTextSecondary else ClassicLightTextSecondary
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(130.dp)
+                        .background(
+                            color = if (isDark) PitchDarkSurface else ClassicLightSurface,
+                            shape = RoundedCornerShape(16.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.LockOpen,
+                            contentDescription = "Decrypt",
+                            tint = CrimsonRed,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Permanent Lock Remover",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(24.dp))
+
+                OutlinedTextField(
+                    value = killPasswordInput,
+                    onValueChange = { viewModel.updateKillPasswordInput(it) },
+                    label = { Text("Active Security Password") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("kill_password_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CrimsonRed,
+                        focusedLabelColor = CrimsonRed
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(16.dp))
+
+                OutlinedTextField(
+                    value = killPasswordOutputName,
+                    onValueChange = { viewModel.updateKillPasswordOutputName(it) },
+                    label = { Text("Output PDF Filename") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("kill_password_name_input"),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = CrimsonRed,
+                        focusedLabelColor = CrimsonRed
+                    )
+                )
+
+                Spacer(modifier = Modifier.height(32.dp))
+
+                Button(
+                    onClick = { viewModel.executeKillPassword() },
+                    enabled = killPasswordInput.isNotEmpty() && !isProcessing,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("kill_password_execute_button"),
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonRed)
+                ) {
+                    if (isProcessing) {
+                        CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
+                    } else {
+                        Icon(imageVector = Icons.Default.NoEncryption, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Remove Security Permanently")
                     }
                 }
             }
